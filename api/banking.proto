@@ -1,0 +1,201 @@
+syntax = "proto3";
+
+package api;
+option go_package = "banking/api;api";
+
+import "google/protobuf/empty.proto";
+
+service Node {
+  // Client hits this to send money or check balance
+  rpc SubmitTransaction(ClientRequest) returns (ClientReply);
+
+  // Control stuff for the test harness 
+  // for Flushing state, Failure and Recovery 
+  rpc Reset(ResetRequest) returns (ResetReply);
+  rpc SimulateFailure(FailRequest) returns (FailReply);
+  rpc SimulateRecovery(RecoverRequest) returns (RecoverReply);
+
+  // Paxos logic for intra shard txns
+  // Phase 1: Promise to follow a new leader
+  rpc PaxosPrepare(PrepareReq) returns (PrepareRes);
+  // Phase 2: Accept a specific log entry
+  rpc PaxosAccept(AcceptReq) returns (AcceptRes);
+  // Phase 3: Everyone learns the chosen value and executes it - commit phase
+  rpc PaxosLearn(LearnReq) returns (LearnRes);
+
+  // For cross shard transactions (2PC)
+  // Phase 1: Ask the other cluster if they can lock the account - prepare phase
+  rpc TwoPCPrepare(TwoPCRequest) returns (TwoPCReply);
+  // Phase 2: Tell them to commit or abort based on the decision - commit phase
+  rpc TwoPCDecision(TwoPCDecisionReq) returns (TwoPCReply);
+
+  // for PrintDB
+  rpc PrintDB(google.protobuf.Empty) returns (PrintDBReply);
+
+  // for PrintBalance
+  rpc GetBalance(GetBalanceRequest) returns (GetBalanceReply);
+
+  // Resharding logic
+  // grab an account's data and delete it locally
+  rpc MigrateExport(MigrateExportRequest) returns (MigrateExportReply);
+  
+  // Receives that data and writes it into the new cluster
+  rpc MigrateImport(MigrateImportRequest) returns (MigrateImportReply);
+
+  // Updates the internal map for nodes
+  rpc UpdateShardMap(UpdateMapRequest) returns (UpdateMapReply);
+
+  // for new view message
+  rpc GetViewHistory(GetViewHistoryRequest) returns (GetViewHistoryReply);
+}
+
+message Ballot {
+  uint64 n = 1;
+  uint32 node_id = 2;
+}
+
+enum TxnType {
+  BALANCE = 0;
+  TRANSFER = 1;
+  // SmallBank specific operations
+  AMALGAMATE = 2;       // Move all Savings to Checking
+  DEPOSIT_CHECKING = 3; // Add to Checking
+  TRANSACT_SAVINGS = 4; // Add/Sub from Savings
+  WRITE_CHECK = 5;      // Sub from Checking
+}
+
+message Transaction {
+  uint64 sender = 1;
+  uint64 receiver = 2;
+  uint64 amount = 3;
+  string id = 4;
+  TxnType type = 5;
+}
+
+message ClientRequest {
+  TxnType type = 1;
+  Transaction txn = 2;
+}
+
+message ClientReply {
+  bool success = 1;
+  string message = 2;
+  uint64 balance = 3;
+}
+
+message ResetRequest {}
+message ResetReply { bool ack = 1; }
+message FailRequest {}
+message FailReply { bool ack = 1; }
+message RecoverRequest {}
+message RecoverReply { bool ack = 1; }
+
+enum EntryType {
+  NORMAL = 0;
+  PREPARE_REQ = 1; // 2PC Phase 1 Log
+  COMMIT_REQ = 2;  // 2PC Phase 2 Log
+  ABORT_REQ = 3;   // 2PC Phase 2 Log
+}
+
+message LogEntry {
+  uint64 seq_num = 1;
+  Ballot ballot = 2;
+  EntryType type = 3;
+  Transaction txn = 4;
+}
+
+message PrepareReq {
+  Ballot ballot = 1;
+}
+
+message PrepareRes {
+  bool ack = 1;
+  repeated LogEntry entries = 2;
+}
+
+message AcceptReq {
+  Ballot ballot = 1;
+  LogEntry entry = 2;
+}
+
+message AcceptRes {
+  bool ack = 1;
+}
+
+message LearnReq {
+  uint64 seq_num = 1;
+  Ballot ballot = 2;
+}
+
+message LearnRes { bool ack = 1; }
+
+// 2PC Messages
+
+message TwoPCRequest {
+  Transaction txn = 1;
+  uint32 coordinator_cluster = 2;
+}
+
+message TwoPCReply {
+  bool ack = 1;      // True = Lock/Prepared, False = Abort
+  string message = 2;
+}
+
+message TwoPCDecisionReq {
+  Transaction txn = 1;
+  bool commit = 2;   // True = Commit, False = Abort
+}
+
+message PrintDBReply {
+  map<string, uint64> balances = 1;
+}
+
+message GetBalanceRequest {
+  uint64 account_id = 1;
+}
+
+message GetBalanceReply {
+  uint64 balance = 1;
+  bool found = 2;
+}
+
+message MigrateExportRequest {
+  uint64 account_id = 1;
+}
+
+message MigrateExportReply {
+  uint64 balance = 1;
+  bool found = 2;
+}
+
+message MigrateImportRequest {
+  uint64 account_id = 1;
+  uint64 balance = 2;
+}
+
+message MigrateImportReply {
+  bool ack = 1;
+}
+
+message UpdateMapRequest {
+  map<uint64, uint32> new_shards = 1;
+}
+
+message UpdateMapReply {
+  bool ack = 1;
+}
+
+// View History Messages
+
+message ViewEvent {
+  uint32 node_id = 1;
+  Ballot ballot = 2;
+  // Summary of the log entries synced during this view change
+  repeated string log_summary = 3; 
+}
+
+message GetViewHistoryRequest {}
+
+message GetViewHistoryReply {
+  repeated ViewEvent events = 1;
+}

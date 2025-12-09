@@ -1,0 +1,4 @@
+logs/
+bin/
+node_*
+tests.csv
